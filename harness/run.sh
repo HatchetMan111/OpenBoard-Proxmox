@@ -305,8 +305,9 @@ case "$cmd" in
     start)
         [[ -f "$HS/ct_${id}.status" ]] || { echo "mock: CT $id unbekannt" >&2; exit 2; }
         echo "running" > "$HS/ct_${id}.status"; exit 0 ;;
-    stop)
+    stop|shutdown)
         [[ -f "$HS/ct_${id}.status" ]] || { echo "mock: CT $id unbekannt" >&2; exit 2; }
+        [[ -f "$HS/stop_fail" ]] && exit 0
         echo "stopped" > "$HS/ct_${id}.status"; exit 0 ;;
     destroy)
         rm -f "$HS/ct_${id}".status "$HS/ct_${id}".create "$HS/ct_${id}".hostname \
@@ -694,7 +695,7 @@ reset_state() {
         -o -name 'enabled_units' -o -name 'restarts.log' -o -name 'destroy.log' \
         -o -name 'api_fail' -o -name 'api_no_digest' -o -name 'download_fail' -o -name 'inner_download_fail' -o -name 'create_fail' \
         -o -name 'set_onboot_fail' -o -name 'svc_fail' -o -name 'pgrep_fail' -o -name 'exec_fail' \
-        -o -name 'apt_update_fail' -o -name 'novnc_code' -o -name 'latest_tag' -o -name 'nextid' \
+        -o -name 'stop_fail' -o -name 'apt_update_fail' -o -name 'novnc_code' -o -name 'latest_tag' -o -name 'nextid' \
         -o -name 'arch' -o -name 'qm_list' -o -name 'ct_list_extra' \) -delete 2>/dev/null || true
     cat > "$HS/pveam_available" <<'EOF'
 system          debian-12-standard_12.12-1_amd64.tar.zst
@@ -1363,6 +1364,16 @@ assert_exit 0 "$RC"
 assert_out "Container 301 (OpenBoard) entfernt"
 assert_no_file "$HS/ct_301.status"
 assert_fcontains "$HS/destroy.log" "destroy 301 --purge"
+
+t "uninstall: CT lässt sich nicht stoppen -> Fehler statt destroy"
+reset_state
+run_install --non-interactive --id 305
+assert_exit 0 "$RC"
+touch "$HS/stop_fail"
+run_install --uninstall --yes --id 305
+assert_exit 1 "$RC"
+assert_out "ließ sich nicht stoppen"
+assert_no_file "$HS/destroy.log"
 
 t "uninstall findet CT über Hostname"
 reset_state

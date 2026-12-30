@@ -224,7 +224,7 @@ Der Dienst läuft als eigener Systemuser `openboard`, nicht als root.
 
 `bash harness/run.sh` testet den Installer gegen gemockte Proxmox-/Container-Umgebungen
 (Fake-`pct`/`pvesm`/`pveam`/`pvesh`/`qm`/`curl`, echter Inner-Setup-Lauf in einem Mock-Root):
-**296/296 Assertions in 70 Cases grün** – u. a. One-Liner-Formen (`--`/ohne/`$0`-Fallback/
+**300/300 Assertions in 71 Cases grün** – u. a. One-Liner-Formen (`--`/ohne/`$0`-Fallback/
 Quotes/`--opt=val`), Storage-Parsing (PVE-9-KiB, Bytes, Reserve, inaktiv, Fallback), Template-
 Arch-Filter, ID-Kollisionen (CT + VM), Idempotenz/Update (Daten + VNC-Passwort bleiben,
 gestoppter CT startet), Status, Uninstall-Schutz/`--yes`, Fehlerketten/ERR-Trap, SHA-256-

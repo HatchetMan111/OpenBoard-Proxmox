@@ -1179,8 +1179,24 @@ uninstall_script() {
             exit 0
         fi
     fi
+    local i
     if container_running; then
-        pct stop "$CT_ID" --timeout 60 || true
+        # Erst sauber herunterfahren (shutdown kennt --timeout), dann notfalls stop.
+        pct shutdown "$CT_ID" --timeout 60 >/dev/null 2>&1 || true
+        for ((i = 1; i <= 65; i++)); do
+            container_running || break
+            sleep 1
+        done
+        if container_running; then
+            pct stop "$CT_ID" >/dev/null 2>&1 || true
+            for ((i = 1; i <= 20; i++)); do
+                container_running || break
+                sleep 1
+            done
+        fi
+    fi
+    if container_running; then
+        die "Container ${CT_ID} ließ sich nicht stoppen – bitte manuell prüfen: pct stop ${CT_ID}"
     fi
     pct destroy "$CT_ID" --purge
     ok "Container ${CT_ID} (OpenBoard) entfernt."
