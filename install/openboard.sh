@@ -44,7 +44,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.0"
+INSTALLER_VERSION="1.1.0"
 APP_NAME="OpenBoard"
 APP_SLUG="openboard"
 RAW_URL="https://raw.githubusercontent.com/HatchetMan111/OpenBoard-Proxmox/main/install/openboard.sh"

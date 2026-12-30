@@ -12,6 +12,9 @@ im Stil der Community-Scripts. Kein Docker, kein Cloud-Konto: Der Container läd
 offizielle Linux-Release von GitHub (SHA-256-geprüft), installiert GTK 4 + Xvfb + noVNC und
 richtet den systemd-Service `openboard-gui` ein. Daten liegen ausschließlich im Container
 unter `/var/lib/openboard/data/` (`OpenBoard.sqlite`, `attachments/`, `Backups/`).
+Zusätzlich liefert er den offiziellen S3-Sync-Connector mit (SHA-256-geprüft) und aktiviert
+den Scheduler-Service `openboard-connectors`, damit die Desktop-App auf dem eigenen Rechner
+per verschlüsseltem S3-Bucket synchronisieren kann.
 
 ![Vorschaubild der Web-UI von OpenBoard](docs/preview.png)
 
@@ -60,20 +63,27 @@ statischer IP, Root-Passwort (verdeckt, leer = generieren) und **VNC-Passwort** 
 3. Erstellt unprivilegierten LXC (`--unprivileged 1`, `nesting=1,keyctl=1`, `onboot=1`,
    `start=1`, Hostname `openboard`).
 4. Installiert im CT `libgtk-4-1`, `xvfb`, `x11vnc`, `novnc`, `websockify`, `openbox`,
-   `dbus-x11`, `x11-utils`, `fonts-dejavu-core`, `procps`.
+   `dbus-x11`, `x11-utils`, `fonts-dejavu-core`, `procps`, `python3`.
 5. Lädt das offizielle Linux-Release (`OpenBoard-linux-x86_64.tar.gz`) von GitHub, prüft
    die **SHA-256**, entpackt nach `/opt/openboard` und legt den CLI/MCP-Wrapper
    `/usr/local/bin/openboard` an (plus Symlink `/usr/bin/openboard`, weil `pct exec` einen
-   minimalen PATH ohne `/usr/local/bin` nutzt).
+   minimalen PATH ohne `/usr/local/bin` nutzt). Lädt außerdem das offizielle
+   S3-Sync-Connector-Sample (`samples/connector/s3`, MIT, Tag der Version) nach
+   `/opt/openboard/connectors/s3` und prüft für v0.3.0 die **SHA-256** von `connector.json`
+   und `bin/s3`.
 6. Legt Systemuser `openboard` (Home `/var/lib/openboard`), Datenverzeichnis
    `/var/lib/openboard/data` (0700) und die VNC-Passwortdatei
    `/var/lib/openboard/.vncpass` (0600) an.
 7. Schreibt das GUI-Startskript (Xvfb `:99` + openbox + `openboard` + x11vnc nur auf
-   `127.0.0.1:5900` + websockify/noVNC auf `:PORT`) und den gehärteten systemd-Service
-   `openboard-gui` (`Restart=always`, `User=openboard`).
-8. Verifiziert: Service `active`, noVNC `HTTP 200` (`/vnc.html` und `/app/ui.js`), GUI-Prozess
-   als `openboard`, Daten-Store angelegt, `openboard projects` liefert JSON.
-9. Zeigt URL, VNC-Passwort, Root-Passwort, Datenpfad und Update-/Status-/Deinstall-Kommandos.
+   `127.0.0.1:5900` + websockify/noVNC auf `:PORT`) und zwei systemd-Services:
+   `openboard-gui` (`Restart=always`, `User=openboard`) und `openboard-connectors`
+   (`openboard connector serve` – führt aktivierte Connectoren wie S3-Sync im Minutentakt aus,
+   weil die Linux-App selbst keinen Scheduler startet).
+8. Verifiziert: Service `openboard-gui` + `openboard-connectors` `active`, noVNC `HTTP 200`
+   (`/vnc.html` und `/app/ui.js`), GUI-Prozess als `openboard`, Daten-Store angelegt,
+   `openboard projects` liefert JSON.
+9. Zeigt URL, VNC-Passwort, Root-Passwort, Datenpfad, Sync-Hinweis und Update-/Status-/
+   Deinstall-Kommandos.
 
 ## Optionen
 
@@ -151,6 +161,100 @@ Ohne `CTID`/`--id` findet der Installer den Container über den Hostnamen `openb
 (`pct list`). Ein erneuter Installationsaufruf auf einem bestehenden eigenen CT bietet ein
 Update an.
 
+## Desktop-App auf dem eigenen Rechner (produktiv) + Sync mit dem LXC
+
+OpenBoard ist local-first: Jedes Gerät hat seinen eigenen SQLite-Store. Es gibt keinen
+Client-Server-Modus, aber zwei offizielle Wege, LXC und Desktop-App auf demselben Stand zu halten.
+
+### 1) Desktop-App installieren
+
+Offizielle Releases: https://github.com/igorsyrbu/openboard/releases/latest
+
+| System | Download | Datenablage |
+|---|---|---|
+| macOS 15+ | `OpenBoard.dmg` (nicht notarisiert → „Open Anyway“ unter System Settings › Privacy & Security) | `~/Library/Application Support/OpenBoard/OpenBoard.sqlite` |
+| Windows 10 2004+/11 | `OpenBoard-windows-x64.zip` (oder `-arm64.zip`), entpacken, `OpenBoard.exe`; Agent-CLI `bin\openboard.exe` | `%APPDATA%\OpenBoard\OpenBoard.sqlite` |
+| Linux | `OpenBoard-linux-x86_64.tar.gz`, entpacken, `./install.sh` | `~/.local/share/OpenBoard/OpenBoard.sqlite` |
+
+**Linux-Voraussetzung:** Ubuntu 24.04+ (GLIBC ≥ 2.38, GTK ≥ 4.12). Auf Ubuntu 22.04/Zorin 17
+(startet mit `GLIBC_2.38 not found`) läuft das Release **nicht** – dort den Browser-Zugriff
+(noVNC) oder die Mac-/Windows-App nutzen. Dieselbe Anforderung gilt für die Linux-CLI.
+
+### 2) Sync über den S3-Sync-Connector (empfohlen: automatisch, verschlüsselt)
+
+Der Installer liefert das offizielle Upstream-Sample `samples/connector/s3` (MIT, ein
+Python-3-Skript ohne Zusatzpakete) nach `/opt/openboard/connectors/s3` mit (SHA-256-geprüft
+für v0.3.0) und aktiviert den Scheduler-Service **`openboard-connectors`**
+(`openboard connector serve` – weil die Linux-App selbst keinen Scheduler startet). Jedes
+Gerät schreibt verschlüsselte Objekte in denselben Bucket; der Anbieter sieht nur Ciphertext
+(`base/…jsonl.enc`, `changes/…jsonl.enc`, `devices/…json`).
+
+**Im LXC einrichten** (Endpoint/Bucket/Keys je nach Anbieter, z. B. Cloudflare R2, Backblaze
+B2, MinIO, AWS S3; `region` bei R2 = `auto`):
+
+```bash
+pct exec 240 -- openboard connector add /opt/openboard/connectors/s3 --yes
+pct exec 240 -- openboard connector set s3 endpoint https://<account-id>.r2.cloudflarestorage.com
+pct exec 240 -- openboard connector set s3 bucket my-boards
+pct exec 240 -- openboard connector set s3 region auto
+printf %s 'ACCESS_KEY_ID'     | pct exec 240 -- openboard connector set s3 access_key
+printf %s 'SECRET_ACCESS_KEY' | pct exec 240 -- openboard connector set s3 secret_key
+printf %s 'lange Passphrase'  | pct exec 240 -- openboard connector set s3 passphrase
+pct exec 240 -- openboard connector run s3 --check   # muss „Connected …“ liefern
+pct exec 240 -- openboard connector enable s3        # Scheduler (openboard-connectors) übernimmt
+```
+
+(Secrets gehen per stdin, nicht in die Shell-History; ohne `printf` liest
+`openboard connector set s3 passphrase` den Wert auch interaktiv von stdin, bis Ctrl-D.)
+
+**In der Desktop-App** denselben Bucket, Ordner (`openboard/`), Endpoint, Region, Keys und
+**dieselbe Passphrase** eintragen:
+
+- macOS/Windows: Settings › Connectors → S3-Sync-Connector hinzufügen (Ordner
+  `samples/connector/s3` aus dem [Upstream-Repo](https://github.com/igorsyrbu/openboard/tree/main/samples/connector/s3);
+  als ZIP herunterladen oder `git clone`), Felder ausfüllen, **Validate**, **Enable**. Der
+  Scheduler läuft automatisch, solange die App offen ist (Mac/Windows: ✅ in `FEATURE_PARITY.md`).
+- Linux-Desktop-App: Connector per CLI hinzufügen/konfigurieren
+  (`openboard connector add <pfad>/samples/connector/s3 --yes`, `connector set/enable …`) und
+  zusätzlich `openboard connector serve` laufen lassen (z. B. systemd-User-Service oder
+  Terminal) – der Connectors-Dialog der Linux-App listet nur und bietet „Run now“.
+- CLI-Alternative auf dem Desktop: `openboard connector add …` / `set …` (macOS `openboard`,
+  Windows `bin\openboard.exe`).
+
+Was **nicht** synchronisiert wird: App-Einstellungen, Repository-Pfade, Claim-Keys und die
+Connector-Secrets selbst – die bleiben pro Gerät. Passphrase nicht vergessen: ohne sie sind die
+Bucket-Objekte nicht lesbar; zum Neustart Bucket-Ordner leeren und auf allen Geräten dieselbe
+neue Passphrase setzen. Konfliktregel: pro Feld gewinnt die neueste Änderung, ältere bleiben
+in der History; kollidierende Work-Item-Nummern werden umnummeriert. Der Bucket wächst nur
+(alte Change-Objekte werden nie gelöscht).
+
+### 3) Sync ohne Bucket: Export/Import (JSON, manuell)
+
+- **Server → Desktop:** `pct exec 240 -- openboard export /tmp/openboard-export.json [--project OB]`,
+  Datei holen (`scp root@<CT-IP>:/tmp/openboard-export.json .`), in der Desktop-App
+  **File › Import…** (Merge oder Replace) bzw. `openboard import datei.json`.
+- **Desktop → Server:** in der App **File › Export…** (⇧⌘E / Ctrl Shift E) oder
+  `openboard export datei.json`, hochladen (`scp datei.json root@<CT-IP>:/root/`), dann
+  `pct exec 240 -- openboard import /root/datei.json` (`--replace --yes` ersetzt alles).
+- Export enthält Projekte/Aufgaben/Anhänge, aber keine Repository-Pfade, App-Einstellungen
+  oder Claim-Keys. Einbahnstraße pro Import; bei gleichzeitiger Bearbeitung auf beiden Seiten
+  drohen Konflikte – dafür den S3-Connector nutzen.
+
+### 4) Kein Sync: direkt auf dem Server arbeiten
+
+- Browser im LAN: `http://<CT-IP>:8090/vnc.html` (noVNC, volle GUI).
+- Agenten auf dem eigenen Rechner (Claude Code, Codex, …) sprechen mit dem Server-Board per
+  MCP über SSH – getestet vom Zorin-Arbeitsplatz aus:
+  ```bash
+  ssh-copy-id root@<CT-IP>      # einmalig: Arbeitsplatz-Publickey in den CT
+  claude mcp add openboard -- ssh -T root@<CT-IP> openboard mcp
+  ```
+  Alternativ mit der Desktop-App lokal: `claude mcp add openboard -- openboard mcp`
+  (Windows: `bin\openboard.exe mcp`).
+- **Nicht** die SQLite-Datei per SMB/NFS/Syncthing zwischen Geräten teilen: SQLite-WAL ist
+  über Netzwerk-/Bridge-Dateisysteme unsicher (Upstream warnt ausdrücklich) – Datenverlust/
+  Korruption droht. Für Austausch Export/Import oder S3-Connector nutzen.
+
 ## Produktiv nutzen – Schritt für Schritt
 
 1. **Vorbereiten & sichern:** Vor der Installation Snapshot/Backup des Proxmox-Hosts bzw.
@@ -169,22 +273,28 @@ Update an.
 5. **VNC-Passwort pflegen:** Das RFB-Protokoll nutzt maximal 8 Zeichen wirksam. Ändern per
    `--update --vnc-password '<NeuesPW>'` (6–8 Zeichen). Das Root-Passwort des CTs nach dem
    ersten Login ändern (`passwd` im CT).
-6. **Backup einrichten & testen:** Gesichert werden muss `/var/lib/openboard/data/`
-   (`OpenBoard.sqlite`, `attachments/`, `Backups/`). Nächtlicher `vzdump`-Job auf ein
-   zweites Ziel; einmal eine Wiederherstellung proben (3-2-1-Regel). Die App selbst legt
-   täglich ein Backup mit Anhängen unter `/var/lib/openboard/data/Backups/` an.
-7. **Updates:** Regelmäßig `--update` über denselben veröffentlichten One-Liner ausführen;
+6. **Desktop-App & Sync (optional):** Auf dem eigenen Rechner (macOS/Windows/Ubuntu 24.04+)
+   die Desktop-App installieren und per S3-Sync-Connector mit dem LXC verbinden (siehe
+   „Desktop-App auf dem eigenen Rechner“); ohne Bucket Export/Import oder noVNC/SSH-MCP nutzen.
+   Connector-Status im LXC: `pct exec <id> -- openboard connector log s3` und
+   `systemctl status openboard-connectors`.
+7. **Backup einrichten & testen:** Gesichert werden muss `/var/lib/openboard/data/`
+   (`OpenBoard.sqlite`, `attachments/`, `Backups/`, `connectors/`). Nächtlicher `vzdump`-Job
+   auf ein zweites Ziel; einmal eine Wiederherstellung proben (3-2-1-Regel). Die App selbst
+   legt täglich ein Backup mit Anhängen unter `/var/lib/openboard/data/Backups/` an.
+8. **Updates:** Regelmäßig `--update` über denselben veröffentlichten One-Liner ausführen;
    vorher Backup; nach jedem Update `--status` und Browser-Zugriff prüfen. Updates setzen
-   weder Daten noch VNC-Passwort zurück.
-8. **Betrieb & Monitoring:** `--status` (Service/HTTP/Version), `systemctl status
-   openboard-gui`, `journalctl -u openboard-gui`, `pct status <id>`, Disk-Auslastung
-   beobachten; einmal `pct reboot <id>` testen (Autostart + Erreichbarkeit).
-9. **Sicherheit regelmäßig prüfen:** OS-/App-Updates, starke individuelle Passwörter, keine
-   Standard-Zugänge, Logs ohne Secrets, Backups auf Ransomware-Schutz (unveränderliches/
-   offline Ziel) prüfen, CT-Firewall (PVE-Firewall-Regeln) für Port 8090 auf LAN beschränken.
-10. **Deinstallation / Datenlöschung:** `--uninstall --yes` entfernt Container und Daten.
-    Eigene Backups/Kopien separat löschen; Aufbewahrungsfristen prüfen.
-11. **Rechtliches & Grenzen:** Lizenz, Datenschutz und bekannte Einschränkungen (siehe unten)
+   weder Daten noch VNC-Passwort noch Connector-Konfiguration zurück.
+9. **Betrieb & Monitoring:** `--status` (Service/HTTP/Version/Connector-Scheduler),
+   `systemctl status openboard-gui openboard-connectors`, `journalctl -u openboard-gui -u
+   openboard-connectors`, `pct status <id>`, Disk-Auslastung beobachten; einmal
+   `pct reboot <id>` testen (Autostart + Erreichbarkeit).
+10. **Sicherheit regelmäßig prüfen:** OS-/App-Updates, starke individuelle Passwörter, keine
+    Standard-Zugänge, Logs ohne Secrets, Backups auf Ransomware-Schutz (unveränderliches/
+    offline Ziel) prüfen, CT-Firewall (PVE-Firewall-Regeln) für Port 8090 auf LAN beschränken.
+11. **Deinstallation / Datenlöschung:** `--uninstall --yes` entfernt Container und Daten.
+    Eigene Backups/Kopien sowie Bucket-Daten separat löschen; Aufbewahrungsfristen prüfen.
+12. **Rechtliches & Grenzen:** Lizenz, Datenschutz und bekannte Einschränkungen (siehe unten)
     lesen; öffentliche oder gewerbliche Bereitstellung nur nach rechtlicher Prüfung
     (Impressum/Datenschutzerklärung/AVV).
 
@@ -226,6 +336,16 @@ Der Dienst läuft als eigener Systemuser `openboard`, nicht als root.
 - **Bildschirmgröße:** Standard `1280x800` entspricht dem App-Default-Fenster; andere Größe
   per `--screen WxH`.
 - **Kein Login in der App:** Zugriffsschutz ist allein das VNC-Passwort → LAN/VPN only.
+- **Linux-Desktop-App nur Ubuntu 24.04+:** braucht GLIBC ≥ 2.38 und GTK ≥ 4.12; auf Ubuntu
+  22.04/Zorin 17 startet das Release nicht (`GLIBC_2.38 not found`) – Browser/noVNC oder
+  Mac-/Windows-App nutzen.
+- **Linux-App startet keinen Connector-Scheduler:** `openboard connector serve` separat
+  laufen lassen; im LXC übernimmt das der Dienst `openboard-connectors`.
+- **S3-Sync:** alle Geräte brauchen denselben Bucket, Ordner und dieselbe Passphrase (nicht
+  wiederherstellbar); der Bucket wächst nur; App-Einstellungen/Repo-Pfade/Claims/secrets
+  werden nicht synchronisiert.
+- **SQLite nicht übers Netzwerk teilen:** WAL über SMB/NFS/Syncthing ist unsicher; für
+  Abgleich S3-Connector oder Export/Import verwenden.
 
 ## Tests / Verifikation
 
@@ -233,11 +353,13 @@ Der Dienst läuft als eigener Systemuser `openboard`, nicht als root.
 
 `bash harness/run.sh` testet den Installer gegen gemockte Proxmox-/Container-Umgebungen
 (Fake-`pct`/`pvesm`/`pveam`/`pvesh`/`qm`/`curl`, echter Inner-Setup-Lauf in einem Mock-Root):
-**300/300 Assertions in 71 Cases grün** – u. a. One-Liner-Formen (`--`/ohne/`$0`-Fallback/
+**332/332 Assertions in 74 Cases grün** – u. a. One-Liner-Formen (`--`/ohne/`$0`-Fallback/
 Quotes/`--opt=val`), Storage-Parsing (PVE-9-KiB, Bytes, Reserve, inaktiv, Fallback), Template-
 Arch-Filter, ID-Kollisionen (CT + VM), Idempotenz/Update (Daten + VNC-Passwort bleiben,
 gestoppter CT startet), Status, Uninstall-Schutz/`--yes`, Fehlerketten/ERR-Trap, SHA-256-
-Mismatch, API-Fallback, `bash -n`/`shellcheck` für Installer und Inner-Script.
+Mismatch, API-Fallback, S3-Connector-Download (ok / SHA-Mismatch / nicht erreichbar /
+neuere Version), `openboard-connectors.service`, `bash -n`/`shellcheck` für Installer und
+Inner-Script.
 
 ### Live-Test ProxSmartHome (2026-12-30)
 
@@ -283,6 +405,25 @@ Mismatch, API-Fallback, `bash -n`/`shellcheck` für Installer und Inner-Script.
 - **Live-Instanz:** CT **240** `openboard` @ `http://10.120.1.19:8090/vnc.html` (VNC-Passwort beim
   Installieren gesetzt, Demo-Daten importiert).
 
+**Nachtrag 30.12.2026 (Installer v1.1.0, `main` @ `565b977`): S3-Connector + Scheduler-Service**
+
+- Update über den veröffentlichten One-Liner (`-- --update`): **Exit 0**; `S3-Sync-Connector`
+  geladen (SHA-256 OK für `connector.json` + `bin/s3`), `/opt/openboard/connectors/s3`
+  angelegt, `openboard-connectors.service` aktiv (beide Services `active`), alle
+  Verifikationen ✔ inkl. „Connector-Scheduler läuft“; Daten/VNC-Passwort unverändert.
+- Connector-Workflow live: `openboard connector add /opt/openboard/connectors/s3 --yes`
+  (Liste der fehlenden Felder Endpoint/Bucket/Access key/Secret key/Passphrase),
+  `connector set …` inkl. Secrets per stdin, `connector run s3 --check` mit Dummy-Endpoint
+  `http://127.0.0.1:1` → erwartetes `Can't reach 127.0.0.1:1: [Errno 111] Connection
+  refused` (Python-Connector läuft), `connector log s3` zeigt den Lauf, `connector remove
+  s3 --yes` räumt auf (Liste danach leer).
+- MCP vom Zorin-Arbeitsplatz (Produktiv-Rechner): Arbeitsplatz-Key in CT `authorized_keys`,
+  danach `ssh -T root@10.120.1.19 openboard mcp` → `initialize` + `tools/list` mit **26 Tools**
+  (gleicher Store wie die GUI).
+- Hinweis Linux-Desktop-App auf dem Zorin-Arbeitsplatz: Release startet dort **nicht**
+  (`GLIBC_2.38 not found`, GTK 4.10 statt 4.12) – produktiv daher Desktop-App auf
+  macOS/Windows/Ubuntu 24.04+ oder Browser/noVNC bzw. SSH-MCP.
+
 UI-Check selbst ausführen:
 
 ```bash
@@ -301,8 +442,11 @@ VNC_URL=http://<CT-IP>:8090/vnc.html VNC_PASSWORD='<pw>' OUT_DIR=docs python3 ha
   Backups unter `/var/lib/openboard/data/` im Container – Löschung per `--uninstall --yes`
   bzw. `pct destroy`; eigene Backups separat löschen. Es werden keine personenbezogenen
   Daten an Dritte übermittelt.
-- **Demo-Daten:** Die optional importierbare `samples/sample-data.json` stammt aus dem
-  Upstream-Repo und enthält fiktive Beispieldaten.
+- **Demo-Daten & Connector-Sample:** Die optional importierbare `samples/sample-data.json`
+  sowie der mitgelieferte S3-Sync-Connector (`samples/connector/s3`) stammen aus dem
+  Upstream-Repo (MIT, © 2026 igorsyrbu and OpenBoard contributors) und enthalten fiktive
+  Beispieldaten bzw. ein reines Python-Skript ohne Zusatzpakete. Der Connector sendet nur
+  verschlüsselte Objekte an den vom Nutzer konfigurierten S3-Bucket.
 - **Betrieb:** Nur im eigenen Netz/VPN betreiben (VNC-Fernsteuerung!). Öffentliche oder
   gewerbliche Bereitstellung (Impressum, Datenschutzerklärung, AVV, TOM) liegt in der
   Verantwortung des Betreibers.
