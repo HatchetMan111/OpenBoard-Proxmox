@@ -58,6 +58,9 @@ ASSET_NAME="OpenBoard-linux-x86_64.tar.gz"
 FALLBACK_TAG="v0.3.0"
 PINNED_TAG="v0.3.0"
 PINNED_SHA256="4b4cab5401945292ea19c77a0437173a61c655cfea36c066c004642af045cd79"
+# S3-Sync-Connector (Upstream-Sample, MIT) – gepinnte Prüfsummen für v0.3.0
+S3_CONNECTOR_JSON_SHA256="9e139999d8499dcd4e2291270a4c28f9cb3519fa3eea3390bfa4e9829ea6f713"
+S3_CONNECTOR_SCRIPT_SHA256="520ab1b58ee89d9c9fadeba9da2b9b0a4699d9da89c49a13d045d6aef490db03"
 
 # Container-Defaults
 ID_SCAN_START=100
@@ -708,8 +711,9 @@ write_inner_script() {
 # =============================================================================
 # OpenBoard In-Container-Setup (idempotent – safe für Update & Re-Run)
 # Variablen via env: PORT, OPENBOARD_VERSION, OPENBOARD_TARBALL_URL,
-#                    EXPECTED_SHA256, VNC_PASSWORD (leer = vorhandenes behalten),
-#                    SCREEN, NOVNC_DIR
+#                    EXPECTED_SHA256, S3_CONNECTOR_JSON_SHA256,
+#                    S3_CONNECTOR_SCRIPT_SHA256, VNC_PASSWORD (leer = vorhandenes
+#                    behalten), SCREEN, NOVNC_DIR
 # =============================================================================
 set -Eeuo pipefail
 trap 'echo "✘ Setup-Fehler: exit $? in Zeile $LINENO: $BASH_COMMAND" >&2' ERR
@@ -750,7 +754,7 @@ echo ">>> Pakete installieren (GTK 4, Xvfb, x11vnc, noVNC, openbox) ..."
 apt_retry apt-get update -qq -o Acquire::Retries=3 >/dev/null
 apt_retry apt-get install -y -qq -o Acquire::Retries=3 \
     ca-certificates curl xvfb x11vnc novnc websockify openbox x11-utils \
-    dbus-x11 libgtk-4-1 fonts-dejavu-core procps >/dev/null
+    dbus-x11 libgtk-4-1 fonts-dejavu-core procps python3 >/dev/null
 apt-get check >/dev/null
 for bin in Xvfb x11vnc websockify openbox xdpyinfo dbus-launch pgrep; do
     command -v "$bin" >/dev/null 2>&1 || die "$bin fehlt nach apt-Installation."
@@ -829,6 +833,38 @@ chmod 0755 /usr/local/bin/openboard
 # `pct exec` (lxc-attach) nutzt einen minimalen PATH ohne /usr/local/bin –
 # darum zusaetzlich ein Symlink in /usr/bin.
 ln -sf /usr/local/bin/openboard /usr/bin/openboard
+
+echo ">>> S3-Sync-Connector (Upstream-Sample, optional) ..."
+CONN_DIR="${APP_ROOT}/connectors/s3"
+CONN_BASE="https://raw.githubusercontent.com/igorsyrbu/openboard/${OPENBOARD_VERSION}/samples/connector/s3"
+rm -rf "${APP_ROOT}/connectors"
+mkdir -p "${CONN_DIR}/bin"
+if curl -fsSL --retry 2 --max-time 30 "${CONN_BASE}/connector.json" -o "${CONN_DIR}/connector.json" \
+    && curl -fsSL --retry 2 --max-time 30 "${CONN_BASE}/bin/s3" -o "${CONN_DIR}/bin/s3"; then
+    curl -fsSL --retry 2 --max-time 30 "${CONN_BASE}/README.md" -o "${CONN_DIR}/README.md" 2>/dev/null || true
+    chmod 0755 "${CONN_DIR}/bin/s3"
+    chmod 0644 "${CONN_DIR}/connector.json"
+    [ -f "${CONN_DIR}/README.md" ] && chmod 0644 "${CONN_DIR}/README.md" || true
+    chown -R root:root "${APP_ROOT}/connectors"
+    if [ "${OPENBOARD_VERSION}" = "v0.3.0" ] && [ -n "${S3_CONNECTOR_JSON_SHA256:-}" ] \
+        && [ -n "${S3_CONNECTOR_SCRIPT_SHA256:-}" ]; then
+        GOT_JSON=$(sha256sum "${CONN_DIR}/connector.json" | awk '{print $1}')
+        GOT_SCRIPT=$(sha256sum "${CONN_DIR}/bin/s3" | awk '{print $1}')
+        if [ "${GOT_JSON}" != "${S3_CONNECTOR_JSON_SHA256}" ] || [ "${GOT_SCRIPT}" != "${S3_CONNECTOR_SCRIPT_SHA256}" ]; then
+            rm -rf "${APP_ROOT}/connectors"
+            die "S3-Sync-Connector: SHA256-Prüfsumme stimmt nicht – Download verworfen."
+        fi
+        echo "    SHA256 OK (connector.json, bin/s3)."
+    elif [ "${OPENBOARD_VERSION}" = "v0.3.0" ]; then
+        warn "S3-Sync-Connector: keine Prüfsumme übergeben – Integrität ungeprüft."
+    else
+        warn "S3-Sync-Connector: keine gepinnte Prüfsumme für ${OPENBOARD_VERSION} – Integrität ungeprüft."
+    fi
+    echo "    S3-Sync-Connector bereit: ${CONN_DIR}"
+else
+    rm -rf "${APP_ROOT}/connectors"
+    warn "S3-Sync-Connector konnte nicht geladen werden (optional – Installation läuft weiter)."
+fi
 
 echo ">>> VNC-Passwort ..."
 VNC_PASSFILE="${DATA_HOME}/.vncpass"
@@ -931,9 +967,31 @@ TimeoutStopSec=20
 WantedBy=multi-user.target
 UNITEOF
 
+echo ">>> systemd-Service openboard-connectors (Scheduler für S3-Sync & Co.) ..."
+cat > /etc/systemd/system/openboard-connectors.service <<UNITEOF
+[Unit]
+Description=OpenBoard connectors scheduler (openboard connector serve)
+After=network-online.target openboard-gui.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${APP_USER}
+Group=${APP_USER}
+Environment=OPENBOARD_STORE=${DATA_DIR}/OpenBoard.sqlite
+ExecStart=/usr/local/bin/openboard connector serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null 2>&1 || true
+systemctl enable openboard-connectors >/dev/null 2>&1 || true
 systemctl restart "$SERVICE"
+systemctl restart openboard-connectors
 
 echo ">>> Prüfe noVNC auf Port ${PORT} ..."
 NOVNC_OK=""
@@ -969,6 +1027,8 @@ run_inner_setup() {
         OPENBOARD_VERSION="$OPENBOARD_TAG" \
         OPENBOARD_TARBALL_URL="$TARBALL_URL" \
         EXPECTED_SHA256="$EXPECTED_SHA256" \
+        S3_CONNECTOR_JSON_SHA256="$S3_CONNECTOR_JSON_SHA256" \
+        S3_CONNECTOR_SCRIPT_SHA256="$S3_CONNECTOR_SCRIPT_SHA256" \
         VNC_PASSWORD="${VNC_PASSWORD:-}" \
         bash -c 'set -o pipefail; bash /root/openboard-setup.sh 2>&1 | tee /var/log/openboard-setup.log'
 }
@@ -977,7 +1037,7 @@ run_inner_setup() {
 verify_installation() {
     CURRENT_STAGE="Verifikation"
     header "✅ Verifikation"
-    local i svc_ok=0 http_ok=0 asset_ok=0 gui_ok=0 store_ok=0 cli_ok=0
+    local i svc_ok=0 http_ok=0 asset_ok=0 gui_ok=0 store_ok=0 cli_ok=0 conn_ok=0
     local code="" cli_out=""
 
     for ((i = 1; i <= 30; i++)); do
@@ -988,6 +1048,19 @@ verify_installation() {
         sleep 1
     done
     if ((svc_ok)); then ok "Service openboard-gui läuft"; else err "Service openboard-gui ist NICHT aktiv"; fi
+
+    for ((i = 1; i <= 15; i++)); do
+        if pct exec "$CT_ID" -- systemctl is-active --quiet openboard-connectors 2>/dev/null; then
+            conn_ok=1
+            break
+        fi
+        sleep 1
+    done
+    if ((conn_ok)); then
+        ok "Connector-Scheduler läuft (openboard-connectors)"
+    else
+        err "Connector-Scheduler (openboard-connectors) ist NICHT aktiv"
+    fi
 
     for ((i = 1; i <= 45; i++)); do
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
@@ -1047,10 +1120,10 @@ verify_installation() {
         err "CLI-Zugriff: openboard projects liefert kein JSON"
     fi
 
-    if ((!svc_ok || !http_ok || !asset_ok || !gui_ok || !store_ok || !cli_ok)); then
+    if ((!svc_ok || !conn_ok || !http_ok || !asset_ok || !gui_ok || !store_ok || !cli_ok)); then
         info "---- Diagnose ----"
-        pct exec "$CT_ID" -- systemctl status openboard-gui --no-pager -l 2>&1 | tail -n 30 || true
-        pct exec "$CT_ID" -- journalctl -u openboard-gui -n 60 --no-pager 2>&1 | tail -n 60 || true
+        pct exec "$CT_ID" -- systemctl status openboard-gui openboard-connectors --no-pager -l 2>&1 | tail -n 40 || true
+        pct exec "$CT_ID" -- journalctl -u openboard-gui -u openboard-connectors -n 60 --no-pager 2>&1 | tail -n 60 || true
         pct exec "$CT_ID" -- bash -c 'tail -n 40 /var/lib/openboard/openboard-gui.log 2>/dev/null || true' 2>&1 || true
         pct exec "$CT_ID" -- ss -ltnp 2>/dev/null || true
         pct exec "$CT_ID" -- bash -c 'pgrep -a -u openboard 2>/dev/null || true; ls -la /var/lib/openboard/data 2>/dev/null || true' 2>&1 || true
@@ -1102,6 +1175,11 @@ summary() {
         echo -e "     Root-PW       : ${CT_PASSWORD} (einmalig angezeigt – danach ändern!)"
     fi
     echo
+    echo -e "  ${BOLD}🔄 Desktop-App-Sync (optional, S3-Sync-Connector)${NC}"
+    echo -e "     Connector     : /opt/openboard/connectors/s3 (Scheduler: openboard-connectors.service aktiv)"
+    echo -e "     Einrichten    : pct exec ${CT_ID} -- openboard connector add /opt/openboard/connectors/s3 --yes"
+    echo -e "                     danach endpoint/bucket/Keys/Passphrase setzen + enable s3 (siehe README)"
+    echo
     echo -e "  ${BOLD}🧪 Demo-Daten (optional, fiktive Beispieldaten)${NC}"
     echo -e "     pct exec ${CT_ID} -- sh -c 'curl -fsSL https://raw.githubusercontent.com/igorsyrbu/openboard/main/samples/sample-data.json -o /tmp/openboard-sample.json && openboard import /tmp/openboard-sample.json'"
     echo
@@ -1136,11 +1214,12 @@ status_script() {
         err "Container ${CT_ID} existiert nicht."
         exit 1
     }
-    local state="stopped" ip="" svc="inactive" http_code="000"
+    local state="stopped" ip="" svc="inactive" conn="inactive" http_code="000"
     local gui="aus" store="fehlt" cli="fehlt" ver=""
     if container_running; then
         state="running"
         pct exec "$CT_ID" -- systemctl is-active --quiet openboard-gui 2>/dev/null && svc="active" || true
+        pct exec "$CT_ID" -- systemctl is-active --quiet openboard-connectors 2>/dev/null && conn="active" || true
         ip=$(pct exec "$CT_ID" -- hostname -I 2>/dev/null | tr ' ' '\n' | sed -n '1p') || true
         if [[ -n "$ip" ]]; then
             http_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
@@ -1154,7 +1233,7 @@ status_script() {
     fi
     printf '  Container : %s (%s)\n' "$CT_ID" "$CT_HOSTNAME"
     printf '  Zustand   : %s\n' "$state"
-    printf '  Service   : %s (openboard-gui)\n' "$svc"
+    printf '  Service   : %s (openboard-gui) · %s (openboard-connectors)\n' "$svc" "$conn"
     printf '  IP        : %s\n' "${ip:-<keine>}"
     printf '  noVNC     : HTTP %s → http://%s:%s/vnc.html\n' "$http_code" "${ip:-<ip>}" "$PORT"
     printf '  GUI       : %s · Store: %s · CLI: %s\n' "$gui" "$store" "$cli"

@@ -122,6 +122,13 @@ printf '#!/bin/sh\necho install stub\n' > "$MK/fixture-src/OpenBoard/install.sh"
 tar -czf "$MK/fixtures/OpenBoard-linux-x86_64.tar.gz" -C "$MK/fixture-src" OpenBoard
 FIXTURE_SHA=$(sha256sum "$MK/fixtures/OpenBoard-linux-x86_64.tar.gz" | awk '{print $1}')
 
+# S3-Connector-Fixtures (echte Upstream-Dateien v0.3.0, MIT)
+mkdir -p "$MK/fixtures/s3/bin"
+cp "$HERE/fixtures/s3/connector.json" "$MK/fixtures/s3/connector.json"
+cp "$HERE/fixtures/s3/bin/s3" "$MK/fixtures/s3/bin/s3"
+cp "$HERE/fixtures/s3/README.md" "$MK/fixtures/s3/README.md"
+chmod 755 "$MK/fixtures/s3/bin/s3"
+
 # noVNC-Webroot-Fixture
 printf '<!doctype html><title>noVNC</title>\n' > "$MK/usr/share/novnc/vnc.html"
 mkdir -p "$MK/usr/share/novnc/app"
@@ -511,6 +518,18 @@ case "$url" in
             cp "$MK/fixtures/OpenBoard-linux-x86_64.tar.gz" "$outfile"
         fi
         exit 0 ;;
+    https://raw.githubusercontent.com/igorsyrbu/openboard/*/samples/connector/s3/*)
+        [[ -f "$HS/s3_download_fail" ]] && exit 22
+        rel="${url#*samples/connector/s3/}"
+        if [[ -f "$HS/s3_corrupt" && "$rel" == "connector.json" ]]; then
+            printf '{"id":"s3","name":"corrupt"}\n' > "${outfile:-/dev/null}"
+            exit 0
+        fi
+        if [[ -n "$outfile" && -f "$MK/fixtures/s3/$rel" ]]; then
+            cp "$MK/fixtures/s3/$rel" "$outfile"
+            exit 0
+        fi
+        exit 22 ;;
 esac
 echo "inner-curl mock: unerwartete URL: ${url:-<leer>}" >&2
 exit 22
@@ -695,7 +714,7 @@ reset_state() {
         -o -name 'enabled_units' -o -name 'restarts.log' -o -name 'destroy.log' \
         -o -name 'api_fail' -o -name 'api_no_digest' -o -name 'download_fail' -o -name 'inner_download_fail' -o -name 'create_fail' \
         -o -name 'set_onboot_fail' -o -name 'svc_fail' -o -name 'pgrep_fail' -o -name 'exec_fail' \
-        -o -name 'stop_fail' -o -name 'apt_update_fail' -o -name 'novnc_code' -o -name 'latest_tag' -o -name 'nextid' \
+        -o -name 'stop_fail' -o -name 's3_download_fail' -o -name 's3_corrupt' -o -name 'apt_update_fail' -o -name 'novnc_code' -o -name 'latest_tag' -o -name 'nextid' \
         -o -name 'arch' -o -name 'qm_list' -o -name 'ct_list_extra' \) -delete 2>/dev/null || true
     cat > "$HS/pveam_available" <<'EOF'
 system          debian-12-standard_12.12-1_amd64.tar.zst
@@ -836,11 +855,15 @@ assert_out "Storage automatisch gewählt: local-lvm (Thin-Pool"
 assert_out "Template: local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst"
 assert_out "Container 240 erstellt und gestartet (onboot=1)"
 assert_out "Service openboard-gui läuft"
+assert_out "Connector-Scheduler läuft (openboard-connectors)"
 assert_out "noVNC antwortet: http://10.120.5.42:8090/vnc.html (HTTP 200)"
 assert_out "noVNC-App-Assets erreichbar (/app/ui.js HTTP 200)"
 assert_out "OpenBoard-GUI-Prozess läuft als Benutzer openboard"
 assert_out "Daten-Store angelegt"
 assert_out "CLI-Zugriff: openboard projects liefert JSON"
+assert_out "S3-Sync-Connector bereit: $MK/opt/openboard/connectors/s3"
+assert_out "SHA256 OK (connector.json, bin/s3)"
+assert_out "openboard connector add /opt/openboard/connectors/s3 --yes"
 assert_out "OpenBoard ist bereit!"
 assert_out "http://10.120.5.42:8090/vnc.html"
 assert_out "ssh -T root@10.120.5.42 openboard mcp"
@@ -915,14 +938,28 @@ assert_fcontains "$MK/etc/systemd/system/openboard-gui.service" "RestartSec=5"
 assert_fcontains "$MK/etc/systemd/system/openboard-gui.service" "After=network-online.target"
 assert_fcontains "$MK/etc/systemd/system/openboard-gui.service" "Wants=network-online.target"
 assert_fcontains "$MK/etc/systemd/system/openboard-gui.service" "WantedBy=multi-user.target"
+assert_file "$MK/etc/systemd/system/openboard-connectors.service"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "User=openboard"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "Group=openboard"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "Environment=OPENBOARD_STORE=$MK/var/lib/openboard/data/OpenBoard.sqlite"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "ExecStart=$MK/usr/local/bin/openboard connector serve"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "Restart=always"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "After=network-online.target openboard-gui.service"
+assert_fcontains "$MK/etc/systemd/system/openboard-connectors.service" "WantedBy=multi-user.target"
+assert_file "$MK/opt/openboard/connectors/s3/connector.json"
+assert_fcontains "$MK/opt/openboard/connectors/s3/connector.json" "\"id\": \"s3\""
+assert_file "$MK/opt/openboard/connectors/s3/bin/s3"
+assert_perm "$MK/opt/openboard/connectors/s3/bin/s3" "755"
+assert_file "$MK/opt/openboard/connectors/s3/README.md"
 assert_file "$MK/var/log/openboard-setup.log"
 assert_fcontains "$MK/var/log/openboard-setup.log" "SHA256 OK"
 assert_fcontains "$MK/var/log/openboard-setup.log" "Setup abgeschlossen"
 if /bin/grep -qx "libgtk-4-1" "$HS/installed_pkgs" && /bin/grep -qx "xvfb" "$HS/installed_pkgs" \
     && /bin/grep -qx "x11vnc" "$HS/installed_pkgs" && /bin/grep -qx "novnc" "$HS/installed_pkgs" \
     && /bin/grep -qx "websockify" "$HS/installed_pkgs" && /bin/grep -qx "openbox" "$HS/installed_pkgs" \
-    && /bin/grep -qx "dbus-x11" "$HS/installed_pkgs" && /bin/grep -qx "procps" "$HS/installed_pkgs"; then
-    pass "apt-Pakete (libgtk-4-1 xvfb x11vnc novnc websockify openbox dbus-x11 procps)"
+    && /bin/grep -qx "dbus-x11" "$HS/installed_pkgs" && /bin/grep -qx "procps" "$HS/installed_pkgs" \
+    && /bin/grep -qx "python3" "$HS/installed_pkgs"; then
+    pass "apt-Pakete (libgtk-4-1 xvfb x11vnc novnc websockify openbox dbus-x11 procps python3)"
 else
     fail "apt-Pakete unvollständig: $(tr '\n' ' ' < "$HS/installed_pkgs" 2>/dev/null)"
 fi
@@ -930,6 +967,8 @@ assert_calls 1 "useradd --system --create-home --home-dir $MK/var/lib/openboard"
 assert_calls 1 "systemctl daemon-reload"
 assert_calls 1 "systemctl enable openboard-gui"
 assert_calls 1 "systemctl restart openboard-gui"
+assert_calls 1 "systemctl enable openboard-connectors"
+assert_calls 1 "systemctl restart openboard-connectors"
 assert_calls 1 "x11vnc -storepasswd"
 assert_perm "$MK/var/lib/openboard/data" "700"
 assert_no_file "$MK/tmp/openboard.tar.gz"
@@ -1043,6 +1082,32 @@ assert_out "wurde nicht in 'local' gefunden"
 assert_no_file "$HS/ct_249.create"
 
 # ── 6) ID-Kollisionen, One-Liner-Formen ────────────────────────────────────
+t "S3-Connector Download fehlgeschlagen -> Warnung, Installation läuft weiter"
+reset_state
+touch "$HS/s3_download_fail"
+run_install --non-interactive --id 2491
+assert_exit 0 "$RC"
+assert_out "S3-Sync-Connector konnte nicht geladen werden"
+assert_no_file "$MK/opt/openboard/connectors/s3/connector.json"
+assert_file "$MK/opt/openboard/openboard"
+assert_out "Connector-Scheduler läuft (openboard-connectors)"
+
+t "S3-Connector SHA-Mismatch (v0.3.0) -> Abbruch"
+reset_state
+touch "$HS/s3_corrupt"
+run_install --non-interactive --id 2492
+assert_exit 1 "$RC"
+assert_out "S3-Sync-Connector: SHA256-Prüfsumme stimmt nicht"
+assert_no_file "$MK/opt/openboard/connectors/s3/connector.json"
+
+t "S3-Connector neuere Version: keine gepinnte Prüfsumme -> Warnung, ok"
+reset_state
+echo v0.5.0 > "$HS/latest_tag"
+run_install --non-interactive --id 2493
+assert_exit 0 "$RC"
+assert_out "keine gepinnte Prüfsumme für v0.5.0"
+assert_file "$MK/opt/openboard/connectors/s3/connector.json"
+
 t "ID-Kollision mit VM"
 reset_state
 cat > "$HS/qm_list" <<'EOF'
@@ -1263,6 +1328,8 @@ assert_out "Update auf v0.4.0 abgeschlossen"
 assert_fcontains "$MK/var/lib/openboard/data/OpenBoard.sqlite" "sentinel"
 assert_file "$MK/var/lib/openboard/data/attachments/a.txt"
 assert_fcontains "$MK/opt/openboard/VERSION" "v0.4.0"
+assert_file "$MK/opt/openboard/connectors/s3/connector.json"
+assert_file "$MK/etc/systemd/system/openboard-connectors.service"
 [[ "$(cat "$MK/var/lib/openboard/.vncpass")" == "$pass_before" ]] && pass "VNC-Passwort unverändert" || fail "VNC-Passwort geändert"
 assert_out "VNC-Passwort  : (unverändert"
 
@@ -1317,7 +1384,7 @@ assert_exit 0 "$RC"
 run_install --status --id 290
 assert_exit 0 "$RC"
 assert_out "Zustand   : running"
-assert_out "Service   : active (openboard-gui)"
+assert_out "Service   : active (openboard-gui) · active (openboard-connectors)"
 assert_out "HTTP 200 → http://10.120.5.42:8090/vnc.html"
 assert_out "GUI       : läuft · Store: vorhanden · CLI: vorhanden"
 assert_out "Version   : v0.3.0"

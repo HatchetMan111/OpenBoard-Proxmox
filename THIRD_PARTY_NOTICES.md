@@ -20,6 +20,16 @@ Distribution-Pakete (Debian 13).
 | fonts-dejavu-core | Debian 13 | Bitstream Vera / DejaVu (frei) | Debian-Paketquelle |
 | Debian 13 (trixie) Basis-Template | 13.6 | diverse freie Lizenzen | Proxmox-Template-Repo |
 
+## Harness-Fixtures
+
+`harness/fixtures/s3/` enthält unveränderte Dateien des offiziellen
+S3-Sync-Connector-Samples aus `igorsyrbu/openboard` (Tag `v0.3.0`,
+`samples/connector/s3/`: `connector.json`, `bin/s3`, `README.md`), MIT-Lizenz,
+© 2026 igorsyrbu and OpenBoard contributors – nur für die Mock-Harness-Tests.
+Der Installer lädt diese Dateien zur Laufzeit vom Upstream-Repo (Tag) und
+prüft für v0.3.0 die SHA-256 (`connector.json`
+`9e139999…`, `bin/s3` `520ab1b5…`).
+
 ## Installer/Harness dieses Repos
 
 MIT, siehe [LICENSE](LICENSE). Die Skripte nutzen Standardwerkzeuge von
