@@ -331,6 +331,7 @@ case "$cmd" in
             -e "s|/opt/openboard|$MK/opt/openboard|g" \
             -e "s|/etc/systemd/system|$MK/etc/systemd/system|g" \
             -e "s|/usr/local/bin|$MK/usr/local/bin|g" \
+            -e "s|/usr/bin/openboard|$MK/usr/bin/openboard|g" \
             -e "s|/usr/share/novnc|$MK/usr/share/novnc|g" \
             -e "s|/usr/sbin/runuser|$MK/usr/sbin/runuser|g" \
             -e "s|/var/log/|$MK/var/log/|g" \
@@ -352,6 +353,7 @@ case "$cmd" in
             a="${a//\/opt\/openboard/$MK/opt/openboard}"
             a="${a//\/etc\/systemd\/system/$MK/etc/systemd/system}"
             a="${a//\/usr\/local\/bin/$MK/usr/local/bin}"
+            a="${a//\/usr\/bin\/openboard/$MK/usr/bin/openboard}"
             a="${a//\/usr\/share\/novnc/$MK/usr/share/novnc}"
             a="${a//\/usr\/sbin\/runuser/$MK/usr/sbin/runuser}"
             a="${a//\/var\/log\//$MK/var/log/}"
@@ -888,6 +890,7 @@ assert_perm "$MK/usr/local/bin/openboard" "755"
 assert_fcontains "$MK/usr/local/bin/openboard" "DEFAULT_STORE=$MK/var/lib/openboard/data/OpenBoard.sqlite"
 assert_fcontains "$MK/usr/local/bin/openboard" "runuser -u openboard"
 assert_fcontains "$MK/usr/local/bin/openboard" "OPENBOARD_STORE"
+if [[ -L "$MK/usr/bin/openboard" ]]; then pass "/usr/bin/openboard ist Symlink (pct-exec-PATH)"; else fail "/usr/bin/openboard Symlink fehlt"; fi
 assert_file "$MK/opt/openboard/bin/openboard-gui.sh"
 assert_perm "$MK/opt/openboard/bin/openboard-gui.sh" "755"
 assert_fcontains "$MK/opt/openboard/bin/openboard-gui.sh" "Xvfb :99 -screen 0 \"\${GUI_SCREEN}x24\""

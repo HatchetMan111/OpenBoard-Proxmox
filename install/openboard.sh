@@ -826,6 +826,9 @@ fi
 exec "$REAL" "$@"
 WRAPEOF
 chmod 0755 /usr/local/bin/openboard
+# `pct exec` (lxc-attach) nutzt einen minimalen PATH ohne /usr/local/bin –
+# darum zusaetzlich ein Symlink in /usr/bin.
+ln -sf /usr/local/bin/openboard /usr/bin/openboard
 
 echo ">>> VNC-Passwort ..."
 VNC_PASSFILE="${DATA_HOME}/.vncpass"

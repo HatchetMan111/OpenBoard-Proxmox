@@ -54,7 +54,8 @@ statischer IP, Root-Passwort (verdeckt, leer = generieren) und **VNC-Passwort** 
    `dbus-x11`, `x11-utils`, `fonts-dejavu-core`, `procps`.
 5. Lädt das offizielle Linux-Release (`OpenBoard-linux-x86_64.tar.gz`) von GitHub, prüft
    die **SHA-256**, entpackt nach `/opt/openboard` und legt den CLI/MCP-Wrapper
-   `/usr/local/bin/openboard` an.
+   `/usr/local/bin/openboard` an (plus Symlink `/usr/bin/openboard`, weil `pct exec` einen
+   minimalen PATH ohne `/usr/local/bin` nutzt).
 6. Legt Systemuser `openboard` (Home `/var/lib/openboard`), Datenverzeichnis
    `/var/lib/openboard/data` (0700) und die VNC-Passwortdatei
    `/var/lib/openboard/.vncpass` (0600) an.
@@ -223,7 +224,7 @@ Der Dienst läuft als eigener Systemuser `openboard`, nicht als root.
 
 `bash harness/run.sh` testet den Installer gegen gemockte Proxmox-/Container-Umgebungen
 (Fake-`pct`/`pvesm`/`pveam`/`pvesh`/`qm`/`curl`, echter Inner-Setup-Lauf in einem Mock-Root):
-**295/295 Assertions in 70 Cases grün** – u. a. One-Liner-Formen (`--`/ohne/`$0`-Fallback/
+**296/296 Assertions in 70 Cases grün** – u. a. One-Liner-Formen (`--`/ohne/`$0`-Fallback/
 Quotes/`--opt=val`), Storage-Parsing (PVE-9-KiB, Bytes, Reserve, inaktiv, Fallback), Template-
 Arch-Filter, ID-Kollisionen (CT + VM), Idempotenz/Update (Daten + VNC-Passwort bleiben,
 gestoppter CT startet), Status, Uninstall-Schutz/`--yes`, Fehlerketten/ERR-Trap, SHA-256-
