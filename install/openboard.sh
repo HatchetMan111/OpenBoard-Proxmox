@@ -776,7 +776,7 @@ chmod 700 "$DATA_HOME" "$DATA_DIR" "${DATA_HOME}/.run"
 
 echo ">>> OpenBoard ${OPENBOARD_VERSION} herunterladen ..."
 rm -f /tmp/openboard.tar.gz
-curl -fSL --retry 3 --retry-delay 2 --max-time 180 "$OPENBOARD_TARBALL_URL" -o /tmp/openboard.tar.gz
+curl -fsSL --retry 3 --retry-delay 2 --max-time 180 "$OPENBOARD_TARBALL_URL" -o /tmp/openboard.tar.gz
 GOT_SHA256=$(sha256sum /tmp/openboard.tar.gz | awk '{print $1}')
 if [ "$GOT_SHA256" != "$EXPECTED_SHA256" ]; then
     rm -f /tmp/openboard.tar.gz
@@ -938,7 +938,7 @@ systemctl restart "$SERVICE"
 echo ">>> Prüfe noVNC auf Port ${PORT} ..."
 NOVNC_OK=""
 for _ in $(seq 1 30); do
-    if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/vnc.html"; then
+    if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/vnc.html" 2>/dev/null; then
         NOVNC_OK=1
         break
     fi
