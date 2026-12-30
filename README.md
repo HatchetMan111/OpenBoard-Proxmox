@@ -13,6 +13,15 @@ offizielle Linux-Release von GitHub (SHA-256-geprüft), installiert GTK 4 + Xvfb
 richtet den systemd-Service `openboard-gui` ein. Daten liegen ausschließlich im Container
 unter `/var/lib/openboard/data/` (`OpenBoard.sqlite`, `attachments/`, `Backups/`).
 
+![Vorschaubild der Web-UI von OpenBoard](docs/preview.png)
+
+<details>
+<summary>Mobile Ansicht (390×844 – noVNC skaliert den Desktop)</summary>
+
+![Mobile Ansicht von OpenBoard im Browser](docs/preview-mobile.png)
+
+</details>
+
 ## Installation
 
 Auf dem Proxmox-Host als root:
@@ -230,9 +239,56 @@ Arch-Filter, ID-Kollisionen (CT + VM), Idempotenz/Update (Daten + VNC-Passwort b
 gestoppter CT startet), Status, Uninstall-Schutz/`--yes`, Fehlerketten/ERR-Trap, SHA-256-
 Mismatch, API-Fallback, `bash -n`/`shellcheck` für Installer und Inner-Script.
 
-### Live-Test ProxSmartHome
+### Live-Test ProxSmartHome (2026-12-30)
 
-Wird nach dem Live-Test über den veröffentlichten One-Liner ergänzt.
+**Host:** ProxSmartHome, Proxmox VE 9.1.1 (Kernel 6.17.2-2-pve), SSH `root@10.120.1.11`.
+**Getesteter Stand:** `main` @ `1d66ba3` (Installation via `3169a30`, Update/Status/UI via `1d66ba3`; Raw-Link jeweils HTTP 200, SHA-256 lokal = veröffentlicht).
+
+- **Installation über den veröffentlichten One-Liner** (`wget --no-cache --no-cookies`, Raw-URL wie oben) mit
+  `-- --non-interactive --id 240 --vnc-password "…"` → **Exit 0**. Storage-Auto-Wahl: `local (6.2 GB frei)`
+  mit Hinweis „Thin-Pool hatte nicht genug Platz/Reserve" (local-lvm war am Testtag zu 96 % belegt →
+  die Reserve-Regel griff live). Template `debian-13-standard_13.6-1_amd64.tar.zst`. CT **240** `openboard`
+  @ **10.120.1.19**, 2 vCPU / 2048 MB / 4 GB Disk. `pct config`: `hostname: openboard`, `unprivileged: 1`,
+  `onboot: 1`, `features: nesting=1,keyctl=1`, `rootfs: local:240/vm-240-disk-0.raw,size=4G`.
+  Verifikation: Service `openboard-gui` aktiv, `http://10.120.1.19:8090/vnc.html` HTTP 200, `/app/ui.js`
+  HTTP 200, GUI-Prozess als Benutzer `openboard`, Store `OpenBoard.sqlite` angelegt, `openboard projects`
+  liefert JSON. (Die apt-Phase dauerte wegen paralleler Installer-Last auf dem Host ~20 min; die App selbst
+  belegt 5,7 MB in `/opt/openboard`, der CT 1,7 GB von 3,9 GB.)
+- **Reboot:** `pct reboot 240` → rc 0, Service wieder `active`, HTTP 200, IP unverändert `10.120.1.19`, `onboot: 1`.
+- **Update:** derselbe One-Liner mit `-- --update --id 240` → **Exit 0**; Version v0.3.0 neu geladen,
+  SHA-256 OK; Marker-Task `OB-23` vor/nach vorhanden, Projekte 4 → 4, `.vncpass`-SHA-256 unverändert
+  (`8619d324…`), Summary „VNC-Passwort: (unverändert)"; Service `active`, HTTP 200. (Marker-Task danach
+  per CLI gelöscht.)
+- **Status:** `-- --status --id 240` → Exit 0 (Service active, HTTP 200, GUI läuft, Store/CLI vorhanden,
+  Version v0.3.0); `-- --status` ohne ID findet CT 240 über den Hostnamen.
+- **Uninstall:** `-- --uninstall --yes --id 240` → Exit 0; CT sauber gestoppt (`pct shutdown --timeout 60`),
+  `pct destroy --purge`, LV `vm-240-disk-0` entfernt. Danach für die Live-Instanz frisch neu installiert.
+- **CLI/MCP:** `pct exec 240 -- openboard projects` → JSON; `openboard add OB "…" --status todo` → `OB-23`;
+  Demo-Import `samples/sample-data.json` → `{"projects": 5, "tasks": 56}` (4 aktive Projekte);
+  MCP-`initialize` über `pct exec 240 -- openboard mcp` **und** `ssh -T root@10.120.1.19 openboard mcp`
+  liefert `capabilities.tools` + Instruktionen.
+- **UI-Check (Playwright/Chromium, `harness/ui_check.py`):** **56 grün, 0 Probleme, 58 noVNC/Upstream-Hinweise.**
+  Tablet 768 + Desktop 1024/1280/1440/1920: noVNC verbunden (Canvas 768×480 … 1440×900), kein horizontaler
+  Overflow, `scrollX` bleibt 0, Desktop gerendert (Varianz 34–132, ~1900–2000 Farben). Mobil
+  320/360/375/390/414/430: verbunden, kein Overflow, Canvas skaliert (320×200 … 430×269), bei 390 sichtbar
+  (Varianz 149, 1238 Farben). Passwortschutz: ohne Passwort erscheint die VNC-Credentials-Abfrage (kein
+  Desktop). PWA: nicht anwendbar (kein Manifest/Service Worker). Browser-Konsole: keine Fehler/404 – nur der
+  noVNC-Hinweis „requires a secure context (TLS)". Upstream-Hinweise: noVNC-Control-Bar liegt am Rand
+  (by design) und noVNC-Toolbar-Buttons sind auf Mobil 35 px hoch (<40 px) – beides noVNC-eigen.
+- **Offline:** nicht anwendbar (online-only-Fernsteuerung; kein Service Worker, ohne Verbindung kein Bild).
+  Die App läuft im Container weiter, auch wenn kein Browser verbunden ist.
+- **Vorschaubilder:** `docs/preview.png` (1440×900, 496 KB) und `docs/preview-mobile.png` (390×844, 191 KB)
+  mit `harness/capture_preview.py` gegen die Live-Instanz aufgenommen (fiktive Demo-Daten aus
+  `samples/sample-data.json`, keine echten Personendaten).
+- **Live-Instanz:** CT **240** `openboard` @ `http://10.120.1.19:8090/vnc.html` (VNC-Passwort beim
+  Installieren gesetzt, Demo-Daten importiert).
+
+UI-Check selbst ausführen:
+
+```bash
+VNC_URL=http://<CT-IP>:8090/vnc.html VNC_PASSWORD='<pw>' python3 harness/ui_check.py
+VNC_URL=http://<CT-IP>:8090/vnc.html VNC_PASSWORD='<pw>' OUT_DIR=docs python3 harness/capture_preview.py
+```
 
 ## Rechtliches
 
